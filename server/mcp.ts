@@ -72,6 +72,7 @@ import { queryBaseForAgent, AGENT_BASE_MAX_ROWS } from './bases/agent.js';
 import { baseAsMarkdown } from './bases/compact.js';
 import { applyBoardOps, boardOpSchema, type BoardOp } from './boardOps.js';
 import { HttpError } from './errors.js';
+import { assertDemoAgentRootIntact } from './demo.js';
 import { normalizeRenameTags, renameTag } from './tags.js';
 import { assertNoReservedKey, mergePropertyPatch, PropertiesConflictError, propertiesStoreOf, readPageProperties, savePageProperties } from './properties.js';
 import { listPropertySamples, readSpacePropertyTypes } from './propertyTypes.js';
@@ -140,6 +141,7 @@ export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'create_page',
   'update_page',
   'replace_page_text',
+  'move_page',
   'create_page_from_template',
   'save_page_as_template',
   'create_template',
@@ -173,7 +175,7 @@ export const FOLIO_MCP_INSTRUCTIONS = [
   '',
   'Find, then read: call list_spaces, then search_pages (full text) or list_tree (page tree) to locate a page, then read_page by id. search and fetch are the same for clients that accept only those. resolve_folio_url turns a pasted Folio link into a page id. get_backlinks, page_history and page_at_sha show links and past versions. get_page_metadata gives a page\'s outline, tags, properties and links; list_unresolved_links, list_orphans and get_graph map links; list_tags and list_properties show the tags and property keys in use; query_base answers a base.',
   '',
-  'Write minimally: read_page first; replace_page_text explicitly replaces one unchanged unique passage in the current body during unrelated typing. update_page requires its revision as expectedRevision and markdown or guarded edits. Stale writes fail: reread and reconcile. Body only, LF, no frontmatter. Success confirms file persistence; Git publication is delayed. Read back after writing or a lost response. create_page for new documents (set parentPath). Before changing a data table, call folio_table_schema for exact ids and options; use folio_table_* tools. Other kinds have dedicated tools: forms, boards, bases, artifacts and templates. Page properties: set_page_properties (merge: true to change one key). Change only what was asked.',
+  'Write minimally: read_page first; replace_page_text explicitly replaces one unchanged unique passage in the current body during unrelated typing. update_page requires its revision as expectedRevision and markdown or guarded edits. Stale writes fail: reread and reconcile. Body only, LF, no frontmatter. Success confirms file persistence; Git publication is delayed. Read back after writing or a lost response. create_page for new documents (set parentPath), move_page to relocate. Before changing a data table, call folio_table_schema for exact ids and options; use folio_table_* tools. Other kinds have dedicated tools: forms, boards, bases, artifacts and templates. Page properties: set_page_properties (merge: true to change one key). Change only what was asked.',
   '',
   'Permissions: you act with the rights of the connected user, limited by the granted scope (read-only connections cannot write). If a tool reports a missing role or scope, tell the user instead of retrying.',
   '',
@@ -1213,6 +1215,45 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
   );
 
   server.registerTool(
+    'move_page',
+    {
+      outputSchema: outputSchemas.page,
+      annotations: WRITE_OVERWRITES,
+      title: 'Move a page',
+      description:
+        'Moves a page, with its subpages, into another folder of the same space. Links to it and from it are rewritten so they keep working, and the move is one Git commit. Requires a write-scoped token and an editor role in the space. Not available in a space set to review mode. Use list_tree to find the destination path. Returns the page at its new path.',
+      inputSchema: {
+        id: z.string().describe('Id of the page to move'),
+        parentPath: z.string().describe('Destination parent directory relative to the space root; "" for the space root'),
+      },
+    },
+    async ({ id, parentPath }) => {
+      if (!hasWriteScope) return errorResult('this action requires a token with write scope');
+      const { entry, error } = await checkPageRole(actor, id, 'editor');
+      if (error || !entry) return errorResult(error ?? 'page not found');
+      try {
+        assertDemoAgentRootIntact(actor.user, entry.relPath, 'Moving the .agent folder');
+        const dest = storage.normalizeDirParam(parentPath);
+        const agentErr = await checkAgentWriteAllowed(actor.user, entry.space, dest);
+        if (agentErr) return errorResult(agentErr);
+        if (storage.isUnderTemplates(dest)) return errorResult('a page cannot be moved into the templates folder — use save_page_as_template to make a template of it');
+        const before = snapshotPageChange(entry);
+        const author = { name: actor.user.name, email: actor.user.email };
+        gitSync.recordEditor(entry.space, author);
+        const result = await collab.movePage(id, dest, author);
+        const after = snapshotPageChange(await storage.requireEntry(id));
+        if (before.path !== after.path) await recordPageChange(actor.user.id, 'page.move', id, entry.space, before, after);
+        gitSync.noteActivity(entry.space);
+        recordAudit(actor.user.id, 'page.moved', id, { source: 'mcp', tool: 'move_page' });
+        return structuredResult(result);
+      } catch (moveErr) {
+        if (moveErr instanceof HttpError) return errorResult(moveErr.message);
+        throw moveErr;
+      }
+    },
+  );
+
+  server.registerTool(
     'update_page',
     {
       outputSchema: outputSchemas.body_edit_or_proposal,
@@ -1566,13 +1607,13 @@ export function buildFolioMcpServer(actor: McpActor, options: { origin?: string 
         const err = await checkSpaceRole(actor, space, 'viewer');
         if (err) return errorResult(err);
         const allowed = await listablePageIds(actor, space);
-        const entries = (await storage.listEntries(space)).filter((e) => e.kind === 'table' && allowed.has(e.id));
+        const entries = (await storage.listEntryMetadata(space)).filter((e) => e.kind === 'table' && allowed.has(e.id));
         return structuredResult(entries.map(storage.toPageMeta), { tables: entries.map(storage.toPageMeta) });
       }
       const memberships = await session.membershipsFor(actor.user);
       const allowedBySpace = new Map<string, Set<string>>();
       for (const visibleSpace of Object.keys(memberships)) allowedBySpace.set(visibleSpace, await session.readablePageIds(actor.user, visibleSpace));
-      const entries = (await storage.listEntries()).filter((e) => e.kind === 'table' && allowedBySpace.get(e.space)?.has(e.id));
+      const entries = (await storage.listEntryMetadata()).filter((e) => e.kind === 'table' && allowedBySpace.get(e.space)?.has(e.id));
       return structuredResult(entries.map(storage.toPageMeta), { tables: entries.map(storage.toPageMeta) });
     },
   );

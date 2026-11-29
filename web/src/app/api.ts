@@ -1,4 +1,6 @@
+import { setOfflineReaderAccount } from './offline/savedDocuments';
 import {
+  OFFLINE_READER_ACCOUNT_HEADER,
   acceptInviteBodySchema,
   accessBulkBodySchema,
   createApiTokenBodySchema,
@@ -127,6 +129,7 @@ import type {
   SavedSearchesResponse,
   SearchHit,
   SendAssistantMessageBody,
+  AssistantWarmBody,
   ShareLinkInfo,
   SharedPagePayload,
   SpaceInfo,
@@ -293,7 +296,10 @@ function artifactBody(fields: Partial<ArtifactPublishBody>, file?: File): BodyIn
   return body;
 }
 
-async function request<T>(input: string, init?: RequestInit): Promise<T> {
+async function request<T>(input: string, init?: RequestInit, offlineAccount?: string): Promise<T> {
+  if (offlineAccount !== undefined) {
+    init = { ...init, cache: 'no-store', redirect: 'error', headers: { ...init?.headers, [OFFLINE_READER_ACCOUNT_HEADER]: offlineAccount } };
+  }
   // FormData (asset upload) must NOT get a hand-set content-type — fetch
   // sets its own `multipart/form-data; boundary=...` from the FormData body,
   // and overriding it to application/json would break the upload server-side.
@@ -344,6 +350,10 @@ async function request<T>(input: string, init?: RequestInit): Promise<T> {
     }
     if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
     throw new ApiError(res.status, message, parsedBody);
+  }
+  if (offlineAccount !== undefined && res.headers.get(OFFLINE_READER_ACCOUNT_HEADER) !== offlineAccount) {
+    // A server that predates account-bound reads cannot provide a verifiable snapshot.
+    throw new Error('The server could not confirm the offline reader account.');
   }
   if (res.status === 204) return undefined as T;
   try {
@@ -541,7 +551,7 @@ export const api = {
     return page;
   },
 
-  getPage: (id: string) => request<PageDoc>(`/api/pages/${encodeURIComponent(id)}`),
+  getPage: (id: string, offlineAccount?: string) => request<PageDoc>(`/api/pages/${encodeURIComponent(id)}`, undefined, offlineAccount),
 
   /** Obsidian canvas: what "Convert to Folio board" would lose (nothing is written). */
   getCanvasConversionReport: (id: string) => request<CanvasConversionReport>(`/api/pages/${encodeURIComponent(id)}/canvas/convert`),
@@ -636,7 +646,7 @@ export const api = {
   getMovedPage: (space: string, id: string) =>
     request<PageMeta>(`/api/spaces/${encodeURIComponent(space)}/moved-page/${encodeURIComponent(id)}`),
 
-  getMyPageRole: (id: string) => request<{ role: SpaceRole | null }>(`/api/pages/${encodeURIComponent(id)}/my-role`),
+  getMyPageRole: (id: string, offlineAccount?: string, signal?: AbortSignal) => request<{ role: SpaceRole | null }>(`/api/pages/${encodeURIComponent(id)}/my-role`, { signal }, offlineAccount),
 
   updatePageAccess: (id: string, body: UpdatePageAccessBody) =>
     request<PageAccessInfo>(`/api/pages/${encodeURIComponent(id)}/access`, { method: 'PUT', body: JSON.stringify(body) }),
@@ -875,7 +885,7 @@ export const api = {
   // ---------- auth (round 2) ----------
 
   /** Public. Drives the client auth gate: needsSetup | logged out | logged in. */
-  getAuthState: () => request<AuthState>('/api/auth/state', { headers: visitorHeaders() }),
+  getAuthState: () => request<AuthState>('/api/auth/state', { cache: 'no-store', headers: visitorHeaders() }),
 
   /** First-run only (409 once a user exists). The response body isn't relied on — callers re-fetch auth state after. */
   setupInstance: (body: SetupBody) =>
@@ -901,7 +911,15 @@ export const api = {
   revokeScimToken: (providerId: string) =>
     request<ScimStatusInfo>(`/api/admin/auth/providers/${encodeURIComponent(providerId)}/scim/token`, { method: 'DELETE' }),
 
-  logout: () => request<unknown>('/api/auth/logout', { method: 'POST' }),
+  logout: async () => {
+    // Revoke the local opt-in even when the network sign-out fails.
+    const forget = setOfflineReaderAccount(null).catch(() => {});
+    try {
+      return await request<unknown>('/api/auth/logout', { method: 'POST' });
+    } finally {
+      await forget;
+    }
+  },
 
   // ---------- users admin (instance admin only) ----------
 
@@ -1513,6 +1531,9 @@ export const api = {
   startAssistantRun: (body: SendAssistantMessageBody) =>
     request<StartAssistantRunResponse>('/api/assistant/runs', { method: 'POST', body: JSON.stringify(body) }),
 
+  /** POST /api/assistant/warm — the panel was opened / the conversation switched: the server prepares for the next message (no model call). Fire and forget. */
+  warmAssistant: (body: AssistantWarmBody) => request<unknown>('/api/assistant/warm', { method: 'POST', body: JSON.stringify(body) }),
+
   /** GET /api/assistant/runs/active — the caller's one in-flight run, if any (drives reconnection after F5/navigation). */
   getActiveAssistantRun: () => request<ActiveAssistantRunResponse>('/api/assistant/runs/active'),
 
@@ -1609,8 +1630,15 @@ export const api = {
    * already there; a repeated click is idempotent — the server returns THE
    * SAME live request, so the button needs no double-click guard of its own.
    */
-  createAccessRequest: (space: string) =>
-    request<{ request: AccessRequestSummary }>('/api/access-requests', { method: 'POST', body: JSON.stringify({ space }) }),
+  createAccessRequest: (space: string, pageId?: string) =>
+    request<{ request: AccessRequestSummary }>('/api/access-requests', { method: 'POST', body: JSON.stringify(pageId ? { space, pageId } : { space }) }),
+
+  /** POST /api/pages/:id/access/self-grant — an instance admin lets themselves into a restricted page (recorded in the space's access log). */
+  selfGrantPageAccess: (pageId: string) =>
+    request<{ space: string; pageId: string }>(`/api/pages/${encodeURIComponent(pageId)}/access/self-grant`, { method: 'POST', body: '{}' }),
+
+  /** GET /api/pages/:id/access-request — does the caller have a live request for this page (needs a role in its space). */
+  getPageAccessRequestState: (pageId: string) => request<{ pending: boolean }>(`/api/pages/${encodeURIComponent(pageId)}/access-request`),
 
   /** POST /api/access-requests/:id/decision — `role` is mandatory for `approve`; 403 for a non-admin, 409 for an already decided one. */
   decideAccessRequest: (id: string, body: DecideAccessRequestBody) =>
