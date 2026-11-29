@@ -53,6 +53,22 @@ describe('treeNodeDisplayTitles', () => {
     expect(treeNodeDisplayTitles(nodes).size).toBe(1000);
     expect(reads).toBeLessThan(5000);
   });
+
+  it('stays linear for the 8,000-page folder from issue #20 (reads scale with n, not n squared)', () => {
+    const count = (n: number) => {
+      let reads = 0;
+      const nodes = Array.from({ length: n }, (_, index) => ({
+        ...node(`${index}`, `big/${index}.md`),
+        get title() { reads++; return index % 2 ? 'Same' : `Page ${index}`; },
+      }));
+      treeNodeDisplayTitles(nodes);
+      return reads;
+    };
+    const small = count(1000);
+    const large = count(8000);
+    expect(large).toBeLessThan(small * 8 * 1.5);
+    expect(large).toBeLessThan(8000 * 10);
+  });
 });
 
 describe('visibleTreeRows', () => {

@@ -690,6 +690,7 @@ interface PagesIndexRow {
   icon: string | null;
   cover: string | null;
   updated_at: string;
+  /** Absent from a metadata-only row (listEntryMetadata): the indexed text is what makes a big space's listing heavy. */
   plain_text?: string | null;
   is_index: boolean;
   frontmatter?: unknown;
@@ -2446,7 +2447,13 @@ export async function listEntries(space?: string): Promise<PageIndexEntry[]> {
   return readEntries(space, `${ENTRY_METADATA_COLUMNS}, plain_text`);
 }
 
-/** Page metadata only: for trees, navigation and structural operations that never consume indexed bodies. */
+/**
+ * The structural list of pages: everything the page tree, the template list and
+ * structural operations need (ids, paths, titles, order, status, icon, cover, the three
+ * verification keys) and NOT the indexed text, the search vector or the rest of the
+ * front matter. On a space with tens of thousands of pages `listEntries` drags all of
+ * that into the server's memory per request (#19). The entries come back with no `body`.
+ */
 export async function listEntryMetadata(space?: string): Promise<PageIndexEntry[]> {
   return readEntries(space, ENTRY_METADATA_COLUMNS);
 }
@@ -3012,7 +3019,7 @@ export async function createPage(body: CreatePageBody, initial?: CreatePageIniti
 
   return withSpaceLock(body.space, async () => {
     const parentPath = normalizePageParentDir(body.parentPath);
-    await fs.mkdir(path.join(spaceDir(body.space), parentPath), { recursive: true });
+    await mkdirParents(path.join(spaceDir(body.space), parentPath));
 
     // OFFLINE CREATION: the client minted the id (its URL and every link to the page
     // already use it). The route answers a replay of an id that is already taken
@@ -4121,10 +4128,25 @@ export async function writeBoardSvg(id: string, svg: string, force = false): Pro
   return toPageMeta(entry);
 }
 
+/** mkdir -p that answers 409 (not a 500) when a component of the path already exists as a FILE (Node: EEXIST/ENOTDIR). */
+async function mkdirParents(dirAbs: string): Promise<void> {
+  try {
+    await fs.mkdir(dirAbs, { recursive: true });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST' || code === 'ENOTDIR') throw conflict('a file already exists where this page folder would be created');
+    throw err;
+  }
+}
+
 export async function readFreshDocBody(id: string): Promise<string> {
   const entry = await requireEntry(id);
   if (entry.kind !== 'doc') throw badRequest('page is not a document');
-  const raw = await fs.readFile(entry.absPath, 'utf8');
+  // The index row can outlive the file for a moment (a concurrent move/delete): that is a missing page, not a server fault.
+  const raw = await fs.readFile(entry.absPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') throw notFound('page');
+    throw err;
+  });
   return matter(raw).content;
 }
 
@@ -4470,7 +4492,7 @@ export async function movePageTracked(id: string, toParentPathRaw: string): Prom
     }
     const assetLinkSources = movedDir ? await links.getAssetLinkSources(space, movedDir.from) : [];
 
-    await fs.mkdir(destDirAbs, { recursive: true });
+    await mkdirParents(destDirAbs);
     await claimIdsForMove(space, srcAbs, destAbs);
     if (childDirSrcAbs && childDirDestAbs) await claimIdsForMove(space, childDirSrcAbs, childDirDestAbs);
     await fs.rename(srcAbs, destAbs);

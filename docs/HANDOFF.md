@@ -36,25 +36,6 @@ endpoints. A restart resets them, and a second process would count on its own.
 
 ### Pages and files
 
-Bulk structural reads use `storage.listEntryMetadata`: tree, templates, subtree,
-move/copy/rename discovery, file-reference checks and navigation lookups fetch
-metadata and only the three verification properties, never indexed text or search
-vectors. `listEntries` keeps complete indexed bodies for content consumers but
-omits search vectors and unrelated frontmatter. The regression in `storage.test.ts`
-inspects actual PostgreSQL result rows and their payload size: dropping content
-only while serializing the tree response does not prevent heap exhaustion (#19).
-
-The signed-in sidebar flattens expanded branches and, above 100 visible rows,
-mounts only the current viewport plus eight rows on each side. It shares the
-existing navigation scroll surface with templates, agent rules, tags and graph;
-all entries remain in the tree model. `VirtualTreeRows` preserves focused and
-dragged rows, in-progress edits, dialogs and pending actions while they are offscreen.
-Reveal first scrolls by the flattened index, then keeps the existing nearest/center
-row behavior. Arrow keys, Home/End and Tab can reach rows outside the viewport.
-Sibling labels are resolved together by `treeNodeDisplayTitles`; do not reintroduce
-a scan of every sibling inside each row's render. `PageTree.test.tsx` checks bounded
-mounts, last-row reveal, keyboard access and edit/dialog retention in a wide folder.
-
 | Kind | File | Notes |
 |---|---|---|
 | Document | `*.md` | Title is the first `#` heading. Front matter holds Folio's own keys (`id`, `order`, `status`, `icon`, `cover`); keys written by other tools are kept as they are. A space bound to a folder of a repository writes no `id` at all (see "Spaces inside a product repository") |
@@ -334,6 +315,9 @@ Plain TypeScript with no DOM lives in `shared/` so both sides import it.
   (`gfm-table.ts`); it now builds a nested tree, so a cell draws bold inside
   underline, highlight inside bold and a status tag, and reading a rich cell
   back keeps underline and highlight.
+  In Reading and Live edit, each ordered list in a cell starts at its first
+  written number. Saving a cell edit keeps that start and numbers subsequent
+  items consecutively at the same nesting depth.
 
 ### Git synchronization
 
@@ -401,12 +385,19 @@ the same files.
 
 ### Offline
 
+The app shell and cold-start reader use the same saved theme and title bar colors. In system mode the browser selects a theme color with its media query.
+
 A page created offline gets its final id on the client and keeps its Yjs
 document in IndexedDB. On reconnect the client sends the id and the document
 state; the server writes the file from that state, so the open editor simply
 reconnects to the same document. Repeating the request is safe.
 
-There is no service worker: Folio itself is loaded from the server.
+Offline cold starts use the production service worker and a separate read-only
+viewer. Only the viewer’s build assets are precached. A failed root or document
+navigation can serve the viewer. Online navigation, authentication and API
+responses still go to the server. Explicitly saved Markdown snapshots live in
+a separate, account-scoped IndexedDB store. Logging out or switching accounts
+clears saved copies without touching Yjs edits waiting to sync.
 
 ### Access
 
@@ -576,7 +567,7 @@ PostgreSQL, not in Git.
 
 ### Agents
 
-- **MCP** at `/mcp`, 51 tools, each with explicit `title` and
+- **MCP** at `/mcp`, 52 tools, each with explicit `title` and
   `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`
   annotations, plus a short `instructions` text on `initialize`. `search` and `fetch` are read-only twins of `search_pages` and `read_page` with the same access rules; they exist because ChatGPT deep research and company knowledge only accept tools with exactly those names. Ready-made client setups live in `integrations/` (placeholders only), and `.claude-plugin/marketplace.json` makes the Claude Code plugin installable from this repository. It accepts a
   personal access token (`folio_pat_…`) or an OAuth access token
@@ -590,6 +581,18 @@ PostgreSQL, not in Git.
   REST, and a `read` grant cannot run write tools. Metadata and audience are
   built from `PUBLIC_URL`, so it must be set to the public address, and the
   reverse proxy must pass `/.well-known/*` and `/oauth/*` to the app.
+- **stdio bridge** (`server/mcpStdio.ts`, `npm run mcp:stdio`): for clients
+  that only speak stdio and for directories that start a server from a Docker
+  image to inspect it. With `FOLIO_URL` and `FOLIO_TOKEN` it forwards tools,
+  prompts and instructions to `<FOLIO_URL>/mcp` unchanged. Without a reachable
+  instance (or with a rejected token, checked within 5 s at startup) it starts
+  in catalog mode: `tools/list` comes from `buildFolioMcpServer` with a
+  placeholder actor, so the definitions never drift, and every tool call is an
+  error that says what to configure. Importing `server/mcp.ts` must stay free
+  of side effects (no Postgres or Redis at import time), or catalog mode
+  breaks. stdout carries only the protocol; logs go to stderr and never
+  contain the token. It needs no web build: `npm ci` and
+  `node --import tsx server/mcpStdio.ts`.
 - **Markdown links**: `/share/<token>.md` returns a page, or a page with its
   subtree, as one Markdown document.
 - **The built-in assistant** runs on the server as a job, survives a closed

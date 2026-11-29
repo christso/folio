@@ -428,10 +428,29 @@ Folio keeps working when the connection does not.
   Folio opens, so a board can be created offline even if none was opened
   before.
 
-Need a connection: data tables, forms, file uploads, templates, and a page
-that was never opened on this device. Folio itself is loaded from the server,
-so a browser closed without a connection cannot open it again until the
-connection is back.
+### Reopen a saved document offline
+
+While signed in on a trusted device, choose **Save for offline reading** from a
+Markdown document’s menu. Folio stores the current server copy in this browser
+profile. To read it later without a connection, open its regular document link
+or launch Folio at its root address to see the list. You can install Folio from
+a supporting browser’s install menu or add it to the home screen.
+
+The saved copy is read-only. Its timestamp tells you when it was saved.
+Attachments and embedded media need a connection. The normal online editor
+and its queue of pending edits continue to work independently.
+
+Anyone using the same browser profile or installed app while offline can read
+its saved copies. Remove a copy from the document menu or sign out to clear
+them all. Switching accounts clears the previous account’s copies. Permission
+changes on the server can reach the device when it reconnects. A copy the
+server has not confirmed within the sign-in lifetime (`FOLIO_SESSION_TTL_DAYS`)
+is deleted from the device, so an expired session does not leave readable
+copies behind. Each browser
+profile and any isolated home-screen app keep their own copies. Clearing site
+data or storage eviction can remove them.
+
+Data tables, forms, file uploads and templates need a connection.
 
 ## 5. Git
 
@@ -570,7 +589,12 @@ connection is back.
   A signed-in person can accept one with the current account, or sign out to
   use another account.
 - **Access requests**: a user who runs into a 403 sends a request; the space
-  administrators are notified and decide.
+  administrators are notified and decide. A page restricted to named people has
+  its own request: a space member the restriction shuts out asks for that page,
+  the request goes to the restriction's owner (the space admins only when no
+  owner is active) who grants viewer or editor. A Folio admin can give
+  themselves access from the share banner or the "no access" screen; it is a
+  recorded grant (`access.self_grant`, with the page) in the space access log.
 - **Deactivating a person cuts off all access.** A disabled account at once loses
   its browser sessions, personal API tokens, OAuth connections of apps (Claude,
   ChatGPT, chat previews) and the open editor and notification connections. The
@@ -1013,7 +1037,7 @@ work continues; come back and read on from where it stopped.
 ## 12. Integration for external tools (MCP)
 
 The `/mcp` endpoint with a personal access token (`folio_pat_…`), scopes
-`read` and `write`. 51 tools: listing spaces and trees, reading a page,
+`read` and `write`. 52 tools: listing spaces and trees, reading a page,
 search (plus `search` and `fetch` for ChatGPT deep research), creating and updating pages, resolving a Folio link, backlinks
 with context, a page's metadata (outline, tags, properties, links), a space's
 unresolved links and orphan pages, the link graph of a space or a page's neighbourhood, the rows of an Obsidian base (and creating or replacing one), publishing an interactive artifact, listing a space's templates and creating pages from them or saving a page as a template, checking a page against the space's writing rules, a space's tags and property keys, renaming a tag across a space, setting a page's properties, history and reading a page at a given

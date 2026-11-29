@@ -74,7 +74,7 @@ import * as tables from './tables/service.js';
 import * as forms from './forms/service.js';
 import { clampSearchLimit, clampSearchOffset, searchPages } from './search.js';
 import { buildPageDoc } from './pageDoc.js';
-import { publicUrlOrOrigin } from './publicUrl.js';
+import { publicUrlOrOrigin, requestOrigin } from './publicUrl.js';
 import { buildCanvasPayload } from './canvasView.js';
 import { canvasConversionReport, convertCanvasPage } from './canvasToBoard.js';
 import { buildEmbed, parseEmbedDepth } from './embed.js';
@@ -101,10 +101,12 @@ import { resolveTextLanguage } from './serverText.js';
 import { createStarterWritingRules } from './writingRules.js';
 import { parseBody, queryString } from './validate.js';
 import * as session from './auth/session.js';
+import { bindOfflineReaderAccount } from './auth/offlineReader.js';
 import * as proposals from './proposals.js';
 import type { ProposedResult } from '../shared/proposals.js';
 import { assertDemoAgentRootIntact, assertNotDemo, assertNotDemoAccount } from './demo.js';
 import * as authStore from './auth/store.js';
+import * as notificationsStore from './notifications/store.js';
 import { hashPassword } from './auth/passwords.js';
 import { ssoState } from './auth/routes.js';
 import { ssoRequired, toPublicProvider } from './auth/oidc.js';
@@ -120,11 +122,6 @@ import { findTrashItemId, recordPageChange, snapshotPageChange } from './pageCha
 import * as bootScan from './bootScan.js';
 import { isGitHubConnectEnabled } from './auth/githubConnect.js';
 import { parseBaseConfig } from '../shared/bases/parse.js';
-
-/** PUBLIC_URL is normally set; this is only the fallback when it's not (round 8: "URL built from PUBLIC_URL, fallback request origin"). */
-function requestOrigin(request: FastifyRequest): string {
-  return `${request.protocol}://${request.hostname}`;
-}
 
 /**
  * Round 29: the shape every board write on this file funnels through — the
@@ -960,7 +957,7 @@ export function registerRoutes(app: FastifyInstance): void {
     return meta;
   });
 
-  app.get('/api/pages/:id', async (request) => {
+  app.get('/api/pages/:id', { preHandler: bindOfflineReaderAccount }, async (request) => {
     const { id } = request.params as { id: string };
     const entry = await session.requirePageRole(request, id, 'viewer');
     return buildPageDoc(entry, userViewer(request.authUser!));
@@ -1110,7 +1107,7 @@ export function registerRoutes(app: FastifyInstance): void {
    * on a page the caller can't see: `role: null` IS the answer for that case
    * (the guest/share-token path is then the correct fallback), not an error.
    */
-  app.get('/api/pages/:id/my-role', async (request) => {
+  app.get('/api/pages/:id/my-role', { preHandler: bindOfflineReaderAccount }, async (request) => {
     const { id } = request.params as { id: string };
     const entry = await storage.requireEntry(id);
     const role = await session.effectivePageRole(request.authUser!, entry);
@@ -1128,6 +1125,22 @@ export function registerRoutes(app: FastifyInstance): void {
     const moved = await storage.findMovedPage(space, id);
     if (!moved || !session.roleAtLeast(await session.effectivePageRole(request.authUser!, moved), 'viewer')) throw notFound('page');
     return storage.toPageMeta(moved);
+  });
+
+  /**
+   * An instance admin lets THEMSELVES into a page restricted to named people (no admin bypass exists, so the way in is
+   * a recorded grant: a space `viewer` membership if they have no role, plus a `viewer` grant on every restriction of
+   * the page's chain they do not pass — all audited as `access.self_grant`). Instance admins only, cookie session.
+   */
+  app.post('/api/pages/:id/access/self-grant', async (request) => {
+    assertNotDemoAccount(request.authUser!, 'Changing page permissions');
+    session.requireCookieAuth(request);
+    session.requireWriteScope(request);
+    if (!request.authUser!.isAdmin) throw forbidden('requires instance admin');
+    const { id } = request.params as { id: string };
+    const entry = await storage.getEntry(id);
+    if (!entry) throw notFound('page');
+    return pageAccess.selfGrantPageAccess(request.authUser!, entry);
   });
 
   app.put('/api/pages/:id/access', async (request) => {
@@ -1973,6 +1986,33 @@ export function registerPublicShareRoutes(app: FastifyInstance): void {
     if (viewer) {
       const role = await session.effectivePageRole(viewer, entry).catch(() => undefined);
       if (session.roleAtLeast(role, 'viewer')) payload.ownAccess = { space: entry.space, pageId: entry.id };
+      // Who the page header says is signed in, and (without access of their own) which state the banner shows.
+      // Only the visitor's own session reaches this branch, so an anonymous request learns nothing from it.
+      const canAdminister = await session.canAdministerSpace(viewer, entry.space);
+      const hasSpaceRole = (await session.effectiveRole(viewer, entry.space).catch(() => undefined)) !== undefined;
+      // A page restricted to named people stays closed whatever the space role (there is no space- or instance-admin
+      // bypass): asked as if the viewer were a space viewer, so neither "Add me" nor a space access request is offered
+      // where it cannot open the page.
+      const pageRestricted =
+        !payload.ownAccess && (await pageAccess.effectivePageRole(viewer, entry, 'viewer').catch(() => undefined)) === undefined;
+      // Which live request the banner reflects: a member shut out by the page restriction asked its owner (a page
+      // request); somebody with no space role asked the space — unless they administer it (they add themselves).
+      const pending = payload.ownAccess
+        ? undefined
+        : pageRestricted && hasSpaceRole
+          ? await notificationsStore.findPendingAccessRequest(entry.space, viewer.id, entry.id).catch(() => undefined)
+          : canAdminister
+            ? undefined
+            : await notificationsStore.findPendingAccessRequest(entry.space, viewer.id).catch(() => undefined);
+      payload.viewer = {
+        id: viewer.id,
+        name: viewer.name,
+        isInstanceAdmin: viewer.isAdmin,
+        canAdministerSpace: canAdminister,
+        hasSpaceRole,
+        pageRestricted,
+        ...(pending ? { accessRequestPending: true } : {}),
+      };
     }
     return payload;
   });
