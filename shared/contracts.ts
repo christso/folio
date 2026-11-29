@@ -177,6 +177,9 @@ export interface TreeNode extends PageMeta {
   access?: 'restricted' | 'inherited';
 }
 
+/** Optional precondition and response acknowledgement for an account-bound offline document read. */
+export const OFFLINE_READER_ACCOUNT_HEADER = 'x-folio-offline-account';
+
 /** Full page payload: markdown body (frontmatter stripped) for docs, svg source for boards. */
 export const pageDocSchema = pageMetaSchema.extend({
   markdown: z.string().optional(),
@@ -2251,6 +2254,31 @@ export interface SharedPagePayload {
    * for a signed-in user without access of their own.
    */
   ownAccess?: { space: string; pageId: string };
+  /**
+   * Present only when the request carried a valid session (never for an anonymous visitor): who is signed in, so
+   * the guest view can say so. `canAdministerSpace` is true for an instance admin and for an admin member of the
+   * space — administering membership, not reading content, so it does not imply `ownAccess`.
+   */
+  viewer?: {
+    /** The viewer's own user id (what the space membership endpoint takes as identifier). */
+    id: string;
+    name: string;
+    isInstanceAdmin: boolean;
+    canAdministerSpace: boolean;
+    /**
+     * The viewer already holds a role in the space (explicit membership or the implicit viewer grant). "Add me to
+     * the space" is offered only without one: for a member it would rewrite (and could downgrade) their role, and it
+     * would not open a page closed by a page restriction anyway.
+     */
+    hasSpaceRole: boolean;
+    /**
+     * The page (or a page above it) is restricted to named people and this viewer is not one of them, so a role in the
+     * space would not open it — only the page's owner (or someone with an editor grant on it) can let them in.
+     */
+    pageRestricted: boolean;
+    /** The viewer already asked for access to this space and nobody has decided yet. */
+    accessRequestPending?: boolean;
+  };
 }
 
 // ---------- invitations by link (round 9) ----------
@@ -2766,6 +2794,16 @@ export const sendAssistantMessageBodySchema = z.object({
 });
 export type SendAssistantMessageBody = z.infer<typeof sendAssistantMessageBodySchema>;
 
+/** POST /api/assistant/warm → 202 `{}`: the panel was opened / the conversation switched; get ready for the next message (no model call). */
+export const assistantWarmBodySchema = z.object({
+  conversationId: z.string().uuid().nullable().optional(),
+  runMode: z.enum(['ask', 'agent']).default('ask'),
+  currentPath: z.string().trim().max(1000).nullable().optional(),
+  space: z.string().trim().max(200).nullable().optional(),
+  pageId: z.string().trim().max(100).nullable().optional(),
+});
+export type AssistantWarmBody = z.infer<typeof assistantWarmBodySchema>;
+
 export type AssistantStreamEvent =
   | { type: 'conversation'; conversationId: string }
   | { type: 'status'; status: 'starting' | 'thinking' | 'tool' | 'writing'; label?: string; tokens?: number; generating?: boolean }
@@ -3074,8 +3112,9 @@ export interface AccessRequestPerson {
 }
 
 /**
- * A request for access to a SPACE (owner's decision: not to a page — page
- * rights stay a separate story). It lives as an entity of its own, not as a
+ * A request for access to a SPACE, or — with `pageId` — to one PAGE that is
+ * restricted to named people (the person has a role in the space, the page
+ * restriction shuts them out; the owners of the restrictions decide). It lives as an entity of its own, not as a
  * field inside a notification: there are several administrators, each has a
  * feed of their own, and without a shared status two of them would grant
  * access twice.
@@ -3091,6 +3130,14 @@ export interface AccessRequestSummary {
   decidedBy?: AccessRequestPerson | null;
   /** The role granted on approval — the administrator chooses it at the moment of the decision. */
   grantedRole?: SpaceRole | null;
+  /** A page request: the page asked for and its title (null once the page is gone). Absent for a space request. */
+  pageId?: string | null;
+  pageTitle?: string | null;
+  /**
+   * Page request, in the decision answer only: after approval the requester still does not pass the whole restriction
+   * chain (a restriction owned by somebody else has to be opened by its own owner).
+   */
+  stillRestricted?: boolean;
 }
 
 /** The kinds that are about a page (everything except the two access-request kinds). */
@@ -3129,8 +3176,11 @@ export interface NotificationListResponse {
   unread: number;
 }
 
-/** POST /api/access-requests — the requester asks for access to the space where they hit a 403. */
-export const createAccessRequestBodySchema = z.object({ space: z.string().min(1) });
+/**
+ * POST /api/access-requests — the requester asks for access to the space where they hit a 403. With `pageId` the
+ * request is for one restricted page of that space and goes to the owners of its restrictions.
+ */
+export const createAccessRequestBodySchema = z.object({ space: z.string().min(1), pageId: z.string().min(1).optional() });
 export type CreateAccessRequestBody = z.infer<typeof createAccessRequestBodySchema>;
 
 /**

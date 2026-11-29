@@ -40,6 +40,42 @@ Three access rules:
   Publishing settings can be changed only from a browser session, never with a
   token.
 
+## stdio bridge
+
+For MCP clients that only speak stdio, a small bridge in this repository
+(`server/mcpStdio.ts`) connects to your instance's `/mcp` endpoint and exposes
+it over stdio. It forwards tools, prompts and the server instructions
+unchanged. It needs Node 22.12 or newer and `npm ci`, but no web build,
+database or Redis.
+
+| Variable | Meaning |
+| --- | --- |
+| `FOLIO_URL` | Base URL of your Folio instance, for example `https://wiki.example.com`. |
+| `FOLIO_TOKEN` | A personal access token (`folio_pat_…`). |
+
+```json
+{
+  "mcpServers": {
+    "folio": {
+      "command": "npx",
+      "args": ["tsx", "server/mcpStdio.ts"],
+      "cwd": "/path/to/folio",
+      "env": {
+        "FOLIO_URL": "https://wiki.example.com",
+        "FOLIO_TOKEN": "folio_pat_…"
+      }
+    }
+  }
+}
+```
+
+Use the same `command`, `args`, `cwd` and `env` in any other stdio client, or
+run it by hand with `npm run mcp:stdio`. Without a reachable instance (both
+variables missing, the host unreachable, or the token rejected) the bridge
+still starts, but only lists Folio's tools and prompts nothing: every tool call
+returns an error that tells you to set `FOLIO_URL` and `FOLIO_TOKEN`. It logs
+to stderr only and never prints the token.
+
 ## OAuth: connect from claude.ai / ChatGPT
 
 Clients that run in a vendor's cloud (claude.ai, Claude Desktop, ChatGPT) cannot send a static header, so Folio is also an OAuth 2.1 authorization server for `/mcp`. A personal access token keeps working exactly as before.
@@ -80,7 +116,7 @@ Clients are public (no client secret). Redirect URIs must be `https`, or `http` 
 | Tags and properties | `list_tags`, `list_properties` |
 | Bases | `query_base` |
 | Tags, properties, bases (scope `write`) | `rename_tag`, `set_page_properties`, `save_base` |
-| Pages (scope `write`) | `create_page`, `update_page` |
+| Pages (scope `write`) | `create_page`, `update_page`, `move_page` |
 | Artifacts (scope `write`) | `publish_artifact` (read an artifact with `read_page`) |
 | Templates | `list_templates` |
 | Writing rules | `check_page_writing_rules` |
@@ -94,7 +130,7 @@ Clients are public (no client secret). Redirect URIs must be `https`, or `http` 
 | Data tables (scope `write`) | `folio_table_insert`, `folio_table_update`, `folio_table_delete`, `folio_table_add_column`, `folio_table_update_column`, `folio_table_delete_column`, `folio_table_save_view`, `folio_table_delete_view`, `folio_table_create` |
 | Forms (scope `write`) | `create_form`, `update_form` (read a form with `read_page`) |
 
-52 tools: 25 read-only, 27 that write.
+53 tools: 25 read-only, 28 that write.
 
 **Review mode.** If a space admin has set **AI agents** to **Send edits for review**, `update_page`, `create_page` and `PUT /api/pages/:id` with an API token return a proposal instead of changing the page; an editor or admin accepts it in the **On review** list. Only Markdown pages are covered: while the mode is on, the tools for boards, tables, forms, bases, properties, tags and artifacts are refused for that space. `add_comment` and `reply_comment` are not queued. `git push` is not intercepted. `add_comment` also takes `elementId` (a whiteboard element) or `rowId` and `columnId` (a table cell). `read_page` and `fetch` return a `verification` block (owner, verified date, review date and state) for a page that has these properties.
 

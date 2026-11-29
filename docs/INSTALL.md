@@ -73,6 +73,12 @@ address people type, for example `PUBLIC_URL=http://192.168.1.20:4870`. With
 an `http://` address Folio does not mark its cookies as HTTPS-only, so signing
 in works. Do not expose such an instance to the internet.
 
+From the release after 0.4.6 you can also leave `PUBLIC_URL` empty on such a
+network: cookies are then HTTPS-only only for requests that came over HTTPS,
+and links use the address each person opened Folio at. Set it anyway when
+Folio is reachable from the internet or uses single sign-on, so links and
+sign-in callbacks never depend on the `Host` header a client sends.
+
 ## Settings
 
 All settings live in the `.env` file next to `docker-compose.yml`. Copy
@@ -81,7 +87,7 @@ All settings live in the `.env` file next to `docker-compose.yml`. Copy
 
 | Setting | Default | What it does |
 |---|---|---|
-| `PUBLIC_URL` | `http://localhost:4870` | The address people use to open Folio. Invitation and share links are built from it. |
+| `PUBLIC_URL` | `http://localhost:4870` | The address people use to open Folio. Invitation and share links are built from it. From the release after 0.4.6 it may be empty: links then follow the address of each request. |
 | `FOLIO_PORT` | `4870` | Port on the host machine. |
 | `FOLIO_BIND` | `0.0.0.0` | `127.0.0.1` makes Folio reachable from the same machine only. |
 | `FOLIO_DOMAIN` | — | Domain for the bundled HTTPS proxy. |
@@ -101,6 +107,7 @@ All settings live in the `.env` file next to `docker-compose.yml`. Copy
 | `PUBLIC_ASSISTANT_SPACE_RUNS_PER_HOUR` | `200` | Questions all visitors of one public site together may ask Folio AI per hour. |
 | `TRUST_PROXY` | off | Set `true` behind a reverse proxy on the same host or Docker network so the sign-in rate limit is per visitor instead of one shared bucket. Only a proxy on a loopback or private address is believed. |
 | `FOLIO_SESSION_TTL_DAYS` | `30` | How long a browser sign-in lasts, in days, counted from sign-in (not extended while the person works). A missing or invalid value keeps 30. |
+| `FOLIO_PWA` | on | `off` switches off the installable app and offline reader. The server then answers `/sw.js` with a replacement worker that removes the reader's caches and saved copies (not the queue of offline edits) and unregisters itself, and hides the manifest and "Save for offline reading". **Use it before rolling back** to a version without the offline reader: set `FOLIO_PWA=off`, wait a day for browsers to fetch it, then deploy the older version. Without it, browsers keep the old worker, because a version without `/sw.js` cannot replace it. |
 | `FOLIO_DEMO_MODE` | off | `1` turns on public-demo mode for running your own demo: one-click demo accounts and a banner, and tokens, the assistant, outbound git and import, new spaces, share links and invitations are disabled. The accounts it offers are listed in `FOLIO_DEMO_ACCOUNTS` (a JSON array, in single quotes in `.env`); `FOLIO_DEMO_RESET_HOURS`, `FOLIO_DEMO_MAX_UPLOAD_MB`, `FOLIO_DEMO_MCP_RPM` and `FOLIO_DEMO_MCP_WRITES_PER_HOUR` are optional. See `.env.example`. |
 | `FOLIO_DEFAULT_REPO_URL` | empty | Prefilled into the repository field of the "create space" dialog. |
 | `CURSOR_AGENT_TIMEOUT_MS`, `CURSOR_AGENT_TIMEOUT_MS_AGENT`, `CURSOR_AGENT_IDLE_TIMEOUT_MS` | `300000`, `1800000`, `600000` | Deadlines of one assistant run in milliseconds: Ask mode, Agent mode, and no activity at all. Empty keeps the default. |
@@ -745,6 +752,9 @@ Prefer to look first? [Try the public demo](https://demo.foliowiki.online) — p
 | Easypanel | template files | [deploy/easypanel](../deploy/easypanel/) |
 | Portainer | stack | [deploy/portainer](../deploy/portainer/) |
 | Fly.io | manual recipe | [deploy/fly](../deploy/fly/) |
+| Unraid | container template, with PostgreSQL and Redis containers | [deploy/unraid](../deploy/unraid/) |
+| Umbrel | app folder for umbrelOS | [deploy/umbrel](../deploy/umbrel/) |
+| CasaOS | import a Compose file | [deploy/casaos](../deploy/casaos/) |
 
 Everywhere the sizing is the same: **2 GB of RAM, 1 vCPU and 10 GB of disk** at
 least. [`deploy/README.md`](../deploy/README.md) has the overview, and

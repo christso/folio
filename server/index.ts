@@ -75,9 +75,10 @@ import { ensureAskpassScript } from './gitCredentials.js';
 import { startPeriodicFetchForAllSpaces, stopAllPeriodicFetch, flushAllPendingSyncs } from './gitSync.js';
 import { stopGitTreeCache } from './gitTree.js';
 import { shouldServeSpaFallback, spaStaticOptions } from './spaFallback.js';
+import { registerPwaKillSwitch } from './pwa.js';
 import { matchShareRoute, renderShareIndexHtml } from './shareMeta.js';
 import { renderIndexHtml } from './pageMeta.js';
-import { publicUrlOrOrigin } from './publicUrl.js';
+import { publicUrlOrOrigin, requestOrigin as originOf } from './publicUrl.js';
 import { runBootScan } from './bootScan.js';
 import { demoMaxUploadBytes, isDemoMode } from './demo.js';
 import { parseTrustProxy } from './trustProxy.js';
@@ -139,7 +140,7 @@ app.setNotFoundHandler(async (request, reply) => {
   // needs a DB lookup (shareMeta.ts); matchShareRoute is a single regex test,
   // so a non-share route never pays for it.
   const pathname = request.url.split('?')[0];
-  const requestOrigin = `${request.protocol}://${request.hostname}`;
+  const requestOrigin = originOf(request);
   // A published space (public sites): its own host, or /public/<slug>, gets the
   // page's SEO head (publicSiteMeta.ts: title, description, canonical, lang,
   // favicon, noindex) and, on its own host, the folio-public-site marker. A page
@@ -358,6 +359,8 @@ async function main(): Promise<void> {
   // separate web server). Static assets under /assets/* plus an index.html fallback
   // for client-side routes; API/collab/files/asset routes above always win because
   // the fallback only runs from the not-found handler.
+  // FOLIO_PWA=off: /sw.js becomes the worker that removes the offline reader (pwa.ts). Before static serving.
+  registerPwaKillSwitch(app);
   if (process.env.NODE_ENV === 'production') {
     const distRoot = path.resolve(import.meta.dirname, '../web/dist');
     // `/` and `/index.html` are the one static file that must be rewritten per
@@ -367,7 +370,7 @@ async function main(): Promise<void> {
       if (request.method !== 'GET' && request.method !== 'HEAD') return;
       const pathname = request.url.split('?')[0];
       if (pathname !== '/' && pathname !== '/index.html') return;
-      const origin = `${request.protocol}://${request.hostname}`;
+      const origin = originOf(request);
       // On a site's own host '/' is the site's home page: its SEO head (publicSiteMeta.ts).
       const head = await resolvePublicSiteHead(request.hostname, '/', origin);
       const html = renderIndexHtml(
